@@ -21,7 +21,7 @@ var (
 	adultFC2Pattern                    = regexp.MustCompile(`(?i)\bFC2[-_\s]?(?:PPV[-_\s]?)?(\d{5,8})\b`)
 	adultHEYZOPattern                  = regexp.MustCompile(`(?i)\bHEYZO[-_\s]?(\d{3,6})\b`)
 	adultUncensoredPattern             = regexp.MustCompile(`(?i)\b(\d{6})[-_](\d{3,5})\b`)
-	adultStandardPattern               = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])([A-Z]{2,10})[-_\s]?(\d{2,8})(?:[^A-Z0-9]|$)`)
+	adultStandardPattern               = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])([0-9]{0,6}[A-Z]{2,10})[-_\s]?(\d{2,8})(?:[^A-Z0-9]|$)`)
 	adultTitlePattern                  = regexp.MustCompile(`(?is)<h[123][^>]*>(.*?)</h[123]>`)
 	adultTagPattern                    = regexp.MustCompile(`(?is)<[^>]+>`)
 	adultAnchorPattern                 = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)

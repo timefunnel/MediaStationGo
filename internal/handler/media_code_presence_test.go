@@ -157,3 +157,52 @@ func TestCodePresenceRejectsInvalidRequestsAndHiddenLibraries(t *testing.T) {
 		t.Fatalf("adult-hidden status=%d response=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestCodePresenceAcceptsLTXHomepageBatch(t *testing.T) {
+	svc, db := newCodePresenceTestService(t)
+	rows := []model.Media{
+		{LibraryID: "adult", OriginalName: "28DDH-021", Path: "/fixture/28DDH-021-LTX.mp4", SizeBytes: 1024, NSFW: true},
+		{LibraryID: "adult", OriginalName: "459TEN-054", Path: "/fixture/459TEN-054.mp4", SizeBytes: 2048, NSFW: true},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Real homepage codes include numeric studio prefixes in the same batch.
+	codes := strings.Fields("ABW-087 CAWD-243 IPX-708 IPX-697 START-257 IPX-811 AVOP-001 ABW-153 MIDA-039 MUKD-586 START-404 SUPD-135 MLW-2004 NHDTB-201 MEYD-519 AKA-024 WAAA-258 SSIS-455 MIDV-533 SSIS-375 HTMS-114 ZEX-068 IPZ-275 SSIS-806 IPZZ-034 EYAN-181 NHDTC-271 JUR-477 ENKI-043 28DDH-021 VICD-377 IPZ-462 HMGL-067 HMGL-064 START-398 459TEN-054 SSIS-665 SSPD-172 MISM-225 ADN-203 AVOP-381 HMGL-153 BOKD-045 KAWD-701 ABP-369 IPZ-154 SOE-110 DVAJ-297 SONE-201 SONE-575 DASD-318 SSNI-378 DOCP-235 REAL-628 FSDSS-424 IPZ-405 MIAB-215 WAAA-313 IPX-743 DSOD-142")
+	body, err := json.Marshal(mediaCodePresenceRequest{LibraryID: "adult", Codes: codes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := requestCodePresence(t, svc, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d response=%s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Items []service.MediaCodePresence `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 60 {
+		t.Fatalf("items=%d, want all 60 codes", len(response.Items))
+	}
+	for i, item := range response.Items {
+		if item.Code != codes[i] {
+			t.Fatalf("code order changed at %d: %#v", i, item)
+		}
+		switch item.Code {
+		case "28DDH-021":
+			if !item.Present || !reflect.DeepEqual(item.SizesBytes, []int64{1024}) || !reflect.DeepEqual(item.SourceTags, []string{"LTX"}) {
+				t.Fatalf("numeric prefix source lost: %#v", item)
+			}
+		case "459TEN-054":
+			if !item.Present || !reflect.DeepEqual(item.SizesBytes, []int64{2048}) || len(item.SourceTags) != 0 {
+				t.Fatalf("numeric prefix source lost: %#v", item)
+			}
+		default:
+			if item.Present {
+				t.Fatalf("unrelated source matched: %#v", item)
+			}
+		}
+	}
+}

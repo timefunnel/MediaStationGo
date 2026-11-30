@@ -24,6 +24,9 @@ func TestNormalizeAdultCode(t *testing.T) {
 		"heyzo_1234.mp4":       "HEYZO-1234",
 		"120118_001-carib.mp4": "120118-001",
 		"movie.1080p.x264.mkv": "",
+		"28ddh021.mp4":         "28DDH-021",
+		"459TEN_054-LTX.mp4":   "459TEN-054",
+		"28ddh021.com":         "",
 	}
 	for in, want := range cases {
 		if got := normalizeAdultCode(in); got != want {
