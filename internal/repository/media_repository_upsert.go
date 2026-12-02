@@ -145,7 +145,17 @@ func mediaUpsertUpdates(existing, incoming model.Media) map[string]any {
 
 func addMediaFileScanUpdates(updates map[string]any, existing, incoming model.Media) {
 	// 已存在：仅刷新文件层面的字段。
-	sourceChanged := incoming.SizeBytes > 0 && existing.SizeBytes > 0 && existing.SizeBytes != incoming.SizeBytes
+	sourceChanged := (incoming.SizeBytes > 0 && existing.SizeBytes > 0 && existing.SizeBytes != incoming.SizeBytes) ||
+		(incoming.UpstreamSHA1 != "" && existing.UpstreamSHA1 != "" && incoming.UpstreamSHA1 != existing.UpstreamSHA1)
+	if incoming.UpstreamSHA1 != "" || sourceChanged {
+		setIfChanged(updates, "upstream_sha1", existing.UpstreamSHA1, incoming.UpstreamSHA1)
+	}
+	if sourceChanged {
+		updates["shared_media_info_status"] = ""
+		updates["shared_media_info_source"] = ""
+		updates["shared_media_info_checked_at"] = nil
+		updates["file_hash"] = ""
+	}
 	setIfChanged(updates, "size_bytes", existing.SizeBytes, incoming.SizeBytes)
 	setIfChanged(updates, "duration_sec", existing.DurationSec, incoming.DurationSec)
 	setIfChanged(updates, "width", existing.Width, incoming.Width)

@@ -306,7 +306,7 @@ func (s *ScannerService) importCloudScanCandidates(ctx context.Context, rootLib 
 		if hasIdentity {
 			explicitIdentity = &identity
 		}
-		s.ingestCloudFile(ctx, targetLib, target.rootID, req.provider, candidate.ref, candidate.path, candidate.name, candidate.size, candidate.localMeta, req.existingMedia, req.writeBatch, req.result, req.forceSeasonNumber, explicitIdentity)
+		s.ingestCloudFile(ctx, targetLib, target.rootID, req.provider, candidate.ref, candidate.path, candidate.name, candidate.size, candidate.sha1, candidate.localMeta, req.existingMedia, req.writeBatch, req.result, req.forceSeasonNumber, explicitIdentity)
 		req.progress.publish(s, rootLib.ID, req.result, "importing", req.result.Visited == 1 || req.result.Visited%100 == 0)
 	}
 	return imported, nil

@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // Library 表示一个逻辑媒体库。Path 保留为兼容字段，指向第一条 LibraryRoot。
 type Library struct {
 	Base
@@ -63,7 +65,7 @@ type Media struct {
 	TitleCleanupVersion      int     `json:"title_cleanup_version,omitempty"`
 	Path                     string  `gorm:"uniqueIndex;size:1024;not null" json:"path,omitempty"`
 	RelativePath             string  `gorm:"size:1024" json:"relative_path,omitempty"`
-	SizeBytes                int64   `json:"size_bytes"`
+	SizeBytes                int64   `gorm:"index:idx_media_upstream_identity,priority:2" json:"size_bytes"`
 	DurationSec              int     `json:"duration_sec"`
 	Width                    int     `json:"width"`
 	Height                   int     `json:"height"`
@@ -110,6 +112,12 @@ type Media struct {
 	SearchAliasVersion       int     `gorm:"index;not null;default:0" json:"-"`
 	NSFW                     bool    `gorm:"default:false" json:"nsfw"`
 
+	// UpstreamSHA1 is the whole-file identity supplied by a cloud listing.
+	UpstreamSHA1             string     `gorm:"index:idx_media_upstream_identity,priority:1;size:40" json:"upstream_sha1,omitempty"`
+	SharedMediaInfoStatus    string     `gorm:"size:16" json:"shared_media_info_status,omitempty"`
+	SharedMediaInfoSource    string     `gorm:"size:32" json:"shared_media_info_source,omitempty"`
+	SharedMediaInfoCheckedAt *time.Time `json:"shared_media_info_checked_at,omitempty"`
+
 	// STRMURL is the indirection target for .strm files: when present the
 	// stream handler redirects to it instead of opening the local file.
 	// Used to expose WebDAV / Alist / S3 / HTTP direct links as media items.
@@ -129,7 +137,7 @@ type Media struct {
 	AdultType          string `gorm:"-" json:"adult_type,omitempty"`
 	PartCount          int    `gorm:"-" json:"part_count,omitempty"`
 
-	// FileHash is a sparse-sample MD5 used for duplicate detection.
+	// FileHash is a sparse-sample SHA-256 used for duplicate detection.
 	// Computed on-demand by the duplicate finder; format: "<hex>-<size>".
 	FileHash string `gorm:"index;size:64" json:"file_hash,omitempty"`
 

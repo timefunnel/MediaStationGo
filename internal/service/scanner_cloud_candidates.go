@@ -305,6 +305,7 @@ func (c *cloudScanCandidateCollector) addFileCandidate(displayDir string, entry 
 		ref:  ref,
 		name: entry.Name,
 		size: entry.Size,
+		sha1: entry.SHA1,
 		path: path,
 	}
 	if c.req.autoCategoryRoot {
@@ -315,7 +316,12 @@ func (c *cloudScanCandidateCollector) addFileCandidate(displayDir string, entry 
 		}
 	}
 	_, _, episodeIdentityTrusted := scannedMediaEpisodeIdentity(c.lib, displayPath)
-	localMeta := c.scanner.cloudFileMetadata(c.ctx, c.req.provider, displayPath, entry.Name, sidecars, dirMeta, librarySupportsSeasons(c.lib) || episodeIdentityTrusted)
+	localMeta, metadataErr := c.scanner.cloudFileMetadata(c.ctx, c.req.provider, displayPath, entry.Name, sidecars, dirMeta, librarySupportsSeasons(c.lib) || episodeIdentityTrusted)
+	if metadataErr != nil {
+		c.req.progress.mu.Lock()
+		addScanError(c.req.result, path, metadataErr)
+		c.req.progress.mu.Unlock()
+	}
 	if !cloudExistingMetadataSatisfiesExternalEnrich(c.req.existingMedia, candidate.path, entry.Size, c.req.provider, ref, localMeta) {
 		localMeta = c.scanner.enrichCloudMetadataFromExternalIDsCached(c.ctx, c.lib, candidate.path, localMeta, c.req.externalMetadata)
 	}

@@ -100,9 +100,12 @@ type openListListResponse struct {
 }
 
 type openListListItem struct {
-	Name  string `json:"name"`
-	Size  int64  `json:"size"`
-	IsDir bool   `json:"is_dir"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	IsDir    bool   `json:"is_dir"`
+	HashInfo struct {
+		SHA1 string `json:"sha1"`
+	} `json:"hash_info"`
 }
 
 type openListLinkResponse struct {

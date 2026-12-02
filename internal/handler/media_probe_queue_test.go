@@ -30,11 +30,12 @@ func TestMediaProbeQueueAdminOnlyAndNoImplicitExecution(t *testing.T) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&model.Setting{}, &model.Media{}, &model.Library{}, &model.MediaProbeJob{}); err != nil {
+	if err := db.AutoMigrate(&model.Setting{}, &model.Media{}, &model.Library{}, &model.MediaProbeJob{}, &model.SharedMediaInfoLookup{}); err != nil {
 		t.Fatal(err)
 	}
 	repos := repository.New(db)
 	svc := &service.Container{Repo: repos, Log: zap.NewNop(), MediaProbeQueue: service.NewMediaProbeQueueService(repos, nil, nil, zap.NewNop())}
+	svc.SharedMediaInfo = service.NewSharedMediaInfoService(repos)
 	router := gin.New()
 	Register(router, &config.Config{Secrets: config.SecretsConfig{JWTSecret: "synthetic-secret"}}, zap.NewNop(), svc)
 	token := func(role string) string {
@@ -48,6 +49,13 @@ func TestMediaProbeQueueAdminOnlyAndNoImplicitExecution(t *testing.T) {
 		role, method, path, body string
 		status                   int
 	}{
+		{"", "GET", "/api/admin/shared-media-info", "", 401},
+		{"user", "GET", "/api/admin/shared-media-info", "", 403},
+		{"user", "POST", "/api/admin/shared-media-info/fill", `{"limit":100}`, 403},
+		{"admin", "GET", "/api/admin/shared-media-info", "", 200},
+		{"admin", "POST", "/api/admin/shared-media-info/fill", `{"limit":100}`, 200},
+		{"admin", "POST", "/api/admin/shared-media-info/fill", `{"limit":201}`, 400},
+		{"admin", "POST", "/api/admin/shared-media-info/fill", `{}`, 400},
 		{"", "GET", "/api/admin/media-probe-queue", "", 401},
 		{"user", "GET", "/api/admin/media-probe-queue", "", 403},
 		{"user", "POST", "/api/admin/media-probe-queue/start", `{}`, 403},

@@ -113,7 +113,12 @@ func (p *cloudDrive2Provider) listOpenListAPIWithRefresh(ctx context.Context, di
 			if name == "" || name == "." || name == "/" {
 				continue
 			}
+			sha1, err := NormalizeSHA1(item.HashInfo.SHA1)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid list hash_info.sha1: %w", p.name, err)
+			}
 			out = append(out, FileEntry{
+				SHA1:  sha1,
 				ID:    joinOpenListAPIPath(target, name),
 				Name:  name,
 				IsDir: item.IsDir,

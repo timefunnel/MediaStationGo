@@ -200,7 +200,7 @@ func TestIngestCloudMovieOrdinalDoesNotBecomeEpisode(t *testing.T) {
 		path = "cloud://openlist/电影/哆啦A梦剧场版/【ドラえもん 劇場版】【01】【のび太の恐竜】【1080P】.mkv"
 	)
 	result := &ScanResult{LibraryID: library.ID}
-	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "【ドラえもん 劇場版】【01】【のび太の恐竜】【1080P】.mkv", 1024, nil, nil, nil, result, 0, nil)
+	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "【ドラえもん 劇場版】【01】【のび太の恐竜】【1080P】.mkv", 1024, "", nil, nil, nil, result, 0, nil)
 	if result.Added != 1 || result.ErrorCount != 0 {
 		t.Fatalf("cloud movie ingest = %#v", result)
 	}
@@ -224,7 +224,7 @@ func TestIngestAdultCloudFileMarksAndRepairsNSFW(t *testing.T) {
 		path = "cloud://openlist/adult/ABF-363/ABF-363.mp4"
 	)
 	first := &ScanResult{LibraryID: library.ID}
-	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "ABF-363.mp4", 1024, nil, nil, nil, first, 0, nil)
+	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "ABF-363.mp4", 1024, "", nil, nil, nil, first, 0, nil)
 	if first.Added != 1 || first.ErrorCount != 0 {
 		t.Fatalf("first cloud ingest = %#v, want added=1", first)
 	}
@@ -244,7 +244,7 @@ func TestIngestAdultCloudFileMarksAndRepairsNSFW(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := &ScanResult{LibraryID: library.ID}
-	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "ABF-363.mp4", 1024, nil, existing, nil, second, 0, nil)
+	scanner.ingestCloudFile(t.Context(), &library, "", "openlist", ref, path, "ABF-363.mp4", 1024, "", nil, existing, nil, second, 0, nil)
 	if second.Updated != 1 || second.Skipped != 0 || second.ErrorCount != 0 {
 		t.Fatalf("second cloud ingest = %#v, want the stale NSFW flag repaired", second)
 	}

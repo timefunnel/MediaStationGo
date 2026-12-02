@@ -1,10 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"path/filepath"
 	"strings"
+
+	"go.uber.org/zap"
 
 	"github.com/ShukeBta/MediaStationGo/internal/service/cloud"
 )
@@ -81,6 +85,8 @@ func (s *ScannerService) cloudDirectoryMetadata(ctx context.Context, typ, displa
 			continue
 		}
 		if local, err := s.readCloudJSONMetadata(ctx, typ, ref, sidecars); err == nil && local != nil {
+			// A directory-level record cannot identify each child file.
+			local.MediaInfo = nil
 			meta = mergeCloudMetadata(meta, local)
 			break
 		}
@@ -92,7 +98,8 @@ func (s *ScannerService) cloudDirectoryMetadata(ctx context.Context, typ, displa
 	return meta
 }
 
-func (s *ScannerService) cloudFileMetadata(ctx context.Context, typ, displayPath, fileName string, sidecars cloudSidecarSet, inherited *LocalMetadata, seriesLike bool) *LocalMetadata {
+func (s *ScannerService) cloudFileMetadata(ctx context.Context, typ, displayPath, fileName string, sidecars cloudSidecarSet, inherited *LocalMetadata, seriesLike bool) (*LocalMetadata, error) {
+	var metadataErr error
 	season, episode := 0, 0
 	if seriesLike {
 		season, episode = ParseEpisode(displayPath)
@@ -128,13 +135,16 @@ func (s *ScannerService) cloudFileMetadata(ctx context.Context, typ, displayPath
 				meta = mergeCloudMetadata(meta, local)
 			}
 			break
+		} else if err != nil {
+			metadataErr = errors.Join(metadataErr, errors.New(safeMediaProbeQueueError(err)))
+			s.log.Warn("read cloud media JSON failed", zap.String("error", safeMediaProbeQueueError(err)))
 		}
 	}
 	meta = applyCloudFileArtwork(typ, sidecars, displayPath, fileName, base, meta)
 	if !cloudMetadataUseful(meta) {
-		return nil
+		return nil, metadataErr
 	}
-	return meta
+	return meta, metadataErr
 }
 
 func (s *ScannerService) readCloudJSONMetadata(ctx context.Context, typ, ref string, sidecars cloudSidecarSet) (*LocalMetadata, error) {
@@ -144,6 +154,9 @@ func (s *ScannerService) readCloudJSONMetadata(ctx context.Context, typ, ref str
 	body, err := s.storage.CloudReadText(ctx, typ, ref, 512<<10)
 	if err != nil {
 		return nil, err
+	}
+	if bytes.HasPrefix(bytes.TrimSpace([]byte(body)), []byte("[")) {
+		return metadataFromEmbyMediaInfo([]byte(body))
 	}
 	meta, artwork := metadataFromCloudJSON([]byte(body))
 	if meta == nil {

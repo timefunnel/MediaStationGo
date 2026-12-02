@@ -53,6 +53,7 @@ type LocalMetadata struct {
 	HasArtwork   bool
 	PathHint     bool
 	Technical    LocalTechnicalMetadata
+	MediaInfo    *sizedMediaInfo
 }
 
 type nfoUniqueID struct {

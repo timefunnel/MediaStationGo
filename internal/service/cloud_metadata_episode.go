@@ -24,6 +24,10 @@ func mergeCloudEpisodeMetadata(dst, episode *LocalMetadata) *LocalMetadata {
 	mergeCloudEpisodeDisplay(dst, episode)
 	mergeCloudEpisodeNumbersAndTaxonomy(dst, episode)
 	dst.NSFW = dst.NSFW || episode.NSFW
+	mergeLocalTechnicalMetadata(&dst.Technical, episode.Technical)
+	if episode.MediaInfo != nil {
+		dst.MediaInfo = episode.MediaInfo
+	}
 	dst.HasNFO = dst.HasNFO || episode.HasNFO
 	dst.HasArtwork = dst.HasArtwork || episode.HasArtwork
 	return dst

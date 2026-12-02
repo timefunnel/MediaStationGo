@@ -70,6 +70,10 @@ func mergeCloudMetadata(dst, src *LocalMetadata) *LocalMetadata {
 		dst.Languages = src.Languages
 	}
 	dst.NSFW = dst.NSFW || src.NSFW
+	mergeLocalTechnicalMetadata(&dst.Technical, src.Technical)
+	if src.MediaInfo != nil {
+		dst.MediaInfo = src.MediaInfo
+	}
 	dst.HasNFO = dst.HasNFO || src.HasNFO
 	dst.HasArtwork = dst.HasArtwork || src.HasArtwork
 	dst.PathHint = dst.PathHint || src.PathHint
@@ -120,7 +124,7 @@ func cloneLocalMetadata(src *LocalMetadata) *LocalMetadata {
 }
 
 func cloudMetadataUseful(meta *LocalMetadata) bool {
-	return meta != nil && (meta.HasNFO || meta.HasArtwork || localHasDescriptiveMetadata(meta))
+	return meta != nil && (meta.HasNFO || meta.HasArtwork || localHasDescriptiveMetadata(meta) || meta.MediaInfo != nil || meta.Technical != (LocalTechnicalMetadata{}))
 }
 
 func cloudPlaybackURL(typ, ref string) string {

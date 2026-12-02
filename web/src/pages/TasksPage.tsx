@@ -9,6 +9,7 @@ import { useSystemInfo } from '../hooks/useSystemInfo'
 import { SubtitleASRTasksSection } from './SubtitleASRTasksSection'
 import { TorrentTaskTable, TranscodeTaskTable } from './TaskRuntimeTables'
 import { MediaProbeQueueSection } from './MediaProbeQueueSection'
+import { SharedMediaInfoSection } from './SharedMediaInfoSection'
 
 const metricLabels: Record<string, string> = {
   organized: '新增',
@@ -215,6 +216,7 @@ export function TasksPage() {
 
       {isAdmin && !snap && <p className="text-sand-500">正在加载系统任务…</p>}
 
+      {isAdmin && <SharedMediaInfoSection />}
       {isAdmin && <MediaProbeQueueSection />}
 
       {isAdmin && snap && <section className="glass-panel">

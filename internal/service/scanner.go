@@ -223,6 +223,7 @@ type localMediaProbeTask struct {
 }
 
 type existingCloudMedia struct {
+	UpstreamSHA1       string
 	LibraryID          string
 	Title              string
 	OriginalName       string

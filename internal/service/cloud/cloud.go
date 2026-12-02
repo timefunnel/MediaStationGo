@@ -41,6 +41,7 @@ type FileEntry struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
+	SHA1  string `json:"sha1,omitempty"` // upstream whole-file SHA-1; never computed by MSG
 	// PickCode is 115-specific; other providers use ID directly.
 	PickCode string `json:"pick_code,omitempty"`
 }

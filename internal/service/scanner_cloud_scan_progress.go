@@ -10,6 +10,7 @@ type cloudCandidate struct {
 	ref                string
 	name               string
 	size               int64
+	sha1               string
 	path               string
 	categoryDisplayDir string
 	categoryScanDir    string

@@ -118,6 +118,13 @@ func cloudMetadataNeedsRefresh(existing existingCloudMedia, localMeta *LocalMeta
 	if localMeta == nil {
 		return false
 	}
+	if info := localMeta.MediaInfo; info != nil && info.Size == existing.SizeBytes && existing.MediaProbeVersion < mediaProbeMetadataVersion {
+		if localTechnicalMetadataNeedsRefresh(trackMetadataFromCloud(existing), info.Technical.LocalTechnicalMetadata) ||
+			(info.Technical.Container != "" && info.Technical.Container != existing.Container) ||
+			(info.Technical.BitRate > 0 && info.Technical.BitRate != existing.BitRate) {
+			return true
+		}
+	}
 	if localMeta.PathHint && !localMeta.HasNFO && !localMeta.HasArtwork {
 		return cloudPathHintNeedsRefresh(existing, localMeta)
 	}

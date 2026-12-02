@@ -12,9 +12,13 @@ import (
 	"github.com/ShukeBta/MediaStationGo/internal/repository"
 )
 
-func (s *ScannerService) ingestCloudFile(ctx context.Context, lib *model.Library, rootID, typ, ref, path, name string, size int64, localMeta *LocalMetadata, existingMedia map[string]existingCloudMedia, writeBatch *localMediaWriteBatch, res *ScanResult, forceSeasonNumber int, explicitIdentity *PipelineIngestMediaIdentity) {
+func (s *ScannerService) ingestCloudFile(ctx context.Context, lib *model.Library, rootID, typ, ref, path, name string, size int64, sha1 string, localMeta *LocalMetadata, existingMedia map[string]existingCloudMedia, writeBatch *localMediaWriteBatch, res *ScanResult, forceSeasonNumber int, explicitIdentity *PipelineIngestMediaIdentity) {
 	res.Visited++
 	ext := strings.ToLower(filepath.Ext(name))
+	// A .strm hash identifies the pointer file, not its target video.
+	if ext == ".strm" {
+		sha1 = ""
+	}
 	preserveSourceTitle := libraryPreservesSourceTitle(lib)
 	title := sourceFilenameTitle(name)
 	year, parsedSeason, parsedEpisode := 0, 0, 0
@@ -52,6 +56,7 @@ func (s *ScannerService) ingestCloudFile(ctx context.Context, lib *model.Library
 		Year:          year,
 		Path:          path,
 		SizeBytes:     size,
+		UpstreamSHA1:  sha1,
 		Container:     strings.TrimPrefix(ext, "."),
 		STRMURL:       expectedSTRMURL,
 		ScrapeStatus:  "pending",
@@ -67,6 +72,17 @@ func (s *ScannerService) ingestCloudFile(ctx context.Context, lib *model.Library
 	}
 	if localMeta != nil {
 		applyLocalMetadata(m, localMeta)
+		if localMeta.MediaInfo != nil {
+			if localMeta.MediaInfo.Size == size && size > 0 {
+				applyLocalTechnicalMetadata(m, localMeta.MediaInfo.Technical.LocalTechnicalMetadata)
+				if localMeta.MediaInfo.Technical.Container != "" {
+					m.Container = localMeta.MediaInfo.Technical.Container
+				}
+				m.BitRate = localMeta.MediaInfo.Technical.BitRate
+			} else {
+				addScanError(res, path, errors.New("媒体信息附属 JSON 大小不匹配，技术字段未导入"))
+			}
+		}
 		s.queueCloudArtworkPrefetch(localMeta.PosterURL)
 		s.queueCloudArtworkPrefetch(localMeta.BackdropURL)
 	}
@@ -101,10 +117,11 @@ func (s *ScannerService) ingestCloudFile(ctx context.Context, lib *model.Library
 	if existingMedia != nil {
 		existing, exists := existingMedia[path]
 		isNewMedia = !exists
-		if exists && existing.SizeBytes == size {
+		sameIdentity := exists && existing.SizeBytes == size && (sha1 == "" || existing.UpstreamSHA1 == "" || existing.UpstreamSHA1 == sha1)
+		if sameIdentity {
 			preserveCloudTrackMetadata(m, existing)
 		}
-		if exists && existing.LibraryID == lib.ID && existing.SizeBytes == size && existing.STRMURL == expectedSTRMURL && !cloudMetadataNeedsRefresh(existing, localMeta) && !cloudDerivedMetadataNeedsRefresh(existing, m) {
+		if sameIdentity && (sha1 == "" || existing.UpstreamSHA1 == sha1) && existing.LibraryID == lib.ID && existing.STRMURL == expectedSTRMURL && !cloudMetadataNeedsRefresh(existing, localMeta) && !cloudDerivedMetadataNeedsRefresh(existing, m) {
 			res.Skipped++
 			return
 		}

@@ -28,6 +28,7 @@ type Container struct {
 	Transcoder          *TranscoderService
 	FFprobe             *FFprobeService
 	MediaProbeQueue     *MediaProbeQueueService
+	SharedMediaInfo     *SharedMediaInfoService
 	TMDb                *TMDbProvider
 	Adult               *AdultProvider
 	Bangumi             *BangumiProvider
