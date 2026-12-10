@@ -75,14 +75,35 @@ func (s *SubtitleService) SetMaterializedCacheDir(dir string) {
 }
 
 func (s *SubtitleService) EnsureCloudSubtitles(ctx context.Context, mediaID string) (CloudSubtitleMaterializeResult, error) {
-	return s.materializeCloudSubtitles(ctx, mediaID, false)
+	return s.materializeCloudSubtitles(ctx, mediaID, false, nil)
 }
 
 func (s *SubtitleService) RefreshCloudSubtitles(ctx context.Context, mediaID string) (CloudSubtitleMaterializeResult, error) {
-	return s.materializeCloudSubtitles(ctx, mediaID, true)
+	return s.materializeCloudSubtitles(ctx, mediaID, true, nil)
 }
 
-func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID string, force bool) (CloudSubtitleMaterializeResult, error) {
+func (s *SubtitleService) ensureCloudSubtitlesForMedia(ctx context.Context, mediaIDs []string) ([]CloudSubtitleMaterializeResult, error) {
+	directories := make(map[cloudSubtitleDirectory]cloudSubtitleDirectoryListing)
+	results := make([]CloudSubtitleMaterializeResult, 0, len(mediaIDs))
+	failed := 0
+	var firstErr error
+	for _, mediaID := range mediaIDs {
+		result, err := s.materializeCloudSubtitles(ctx, mediaID, false, directories)
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		results = append(results, result)
+	}
+	if firstErr != nil {
+		return results, fmt.Errorf("cloud subtitle cache failed for %d of %d media: %w", failed, len(mediaIDs), firstErr)
+	}
+	return results, nil
+}
+
+func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID string, force bool, directories map[cloudSubtitleDirectory]cloudSubtitleDirectoryListing) (CloudSubtitleMaterializeResult, error) {
 	result := CloudSubtitleMaterializeResult{Status: "skipped", MediaID: strings.TrimSpace(mediaID)}
 	if s == nil || s.repo == nil || s.repo.Media == nil {
 		return failedCloudSubtitleMaterializeResult(result, errors.New("subtitle service unavailable"))
@@ -129,7 +150,7 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 		}
 	}
 
-	tracks, err := loadCloudSubtitlesForMaterialization(ctx, s, *media, force)
+	tracks, err := loadCloudSubtitlesForMaterialization(ctx, s, *media, force, directories)
 	if err != nil {
 		return failedCloudSubtitleMaterializeResult(result, err)
 	}

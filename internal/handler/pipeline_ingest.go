@@ -12,6 +12,29 @@ import (
 func registerAuthedPipelineIngestRoutes(authed *gin.RouterGroup, svc *service.Container) {
 	authed.POST("/pipeline/ingest", middleware.AdminRequired(), pipelineIngestStartHandler(svc))
 	authed.GET("/pipeline/ingest/:id", middleware.AdminRequired(), pipelineIngestGetHandler(svc))
+	authed.POST("/pipeline/ingest/:id/subtitles/retry", middleware.AdminRequired(), pipelineIngestRetrySubtitlesHandler(svc))
+}
+
+func pipelineIngestRetrySubtitlesHandler(svc *service.Container) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if svc == nil || svc.PipelineIngest == nil {
+			Error(c, http.StatusServiceUnavailable, ErrInternal, "pipeline ingest service unavailable")
+			return
+		}
+		var request struct {
+			RetryKey string `json:"retry_key" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil {
+			Error(c, http.StatusBadRequest, ErrInvalidParams, "invalid subtitle retry request")
+			return
+		}
+		job, err := svc.PipelineIngest.RetryCloudSubtitleFailures(c.Param("id"), request.RetryKey)
+		if err != nil {
+			Error(c, http.StatusBadRequest, ErrInvalidParams, err.Error())
+			return
+		}
+		Success(c, job)
+	}
 }
 
 func pipelineIngestStartHandler(svc *service.Container) gin.HandlerFunc {

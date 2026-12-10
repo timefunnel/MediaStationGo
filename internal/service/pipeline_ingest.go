@@ -109,6 +109,8 @@ type PipelineIngestResult struct {
 	MediaItems             []PipelineIngestMediaResult      `json:"media_items,omitempty"`
 	IgnoredMedia           []PipelineIngestIgnoredMedia     `json:"ignored_media,omitempty"`
 	CloudSubtitles         *CloudSubtitleMaterializeResult  `json:"cloud_subtitles,omitempty"`
+	CloudSubtitleItems     []CloudSubtitleMaterializeResult `json:"cloud_subtitle_items,omitempty"`
+	CloudSubtitleRetryKey  string                           `json:"cloud_subtitle_retry_key,omitempty"`
 	CloudSubtitleStatus    string                           `json:"cloud_subtitle_status,omitempty"`
 	CloudSubtitleError     string                           `json:"cloud_subtitle_error,omitempty"`
 	MovieExtras            *PipelineRepairResult            `json:"movie_extras,omitempty"`
@@ -310,65 +312,6 @@ func (s *PipelineIngestService) run(ctx context.Context, id string) {
 	s.scheduleCloudSubtitleEnhancement(id)
 }
 
-func (s *PipelineIngestService) scheduleCloudSubtitleEnhancement(id string) bool {
-	if s == nil || s.subtitle == nil {
-		return false
-	}
-	s.mu.Lock()
-	if s.enhancing[id] {
-		s.mu.Unlock()
-		return false
-	}
-	s.enhancing[id] = true
-	s.mu.Unlock()
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			delete(s.enhancing, id)
-			s.mu.Unlock()
-		}()
-		s.runCloudSubtitleEnhancement(id)
-	}()
-	return true
-}
-
-func (s *PipelineIngestService) runCloudSubtitleEnhancement(id string) {
-	job, err := s.Get(id)
-	if err != nil || job.Status != PipelineIngestStatusCompleted || job.Result.Media == nil {
-		return
-	}
-	status := strings.TrimSpace(job.Result.CloudSubtitleStatus)
-	if status != "pending" && status != "running" {
-		return
-	}
-	if err := s.updateJobResult(id, func(result *PipelineIngestResult) {
-		result.CloudSubtitleStatus = "running"
-		result.CloudSubtitleError = ""
-	}); err != nil {
-		if s.log != nil {
-			s.log.Warn("pipeline cloud subtitle status update failed", zap.String("job_id", id), zap.Error(err))
-		}
-		return
-	}
-	result, enhanceErr := s.subtitle.EnsureCloudSubtitles(context.Background(), job.Result.Media.ID)
-	persistErr := s.updateJobResult(id, func(out *PipelineIngestResult) {
-		out.CloudSubtitles = &result
-		out.CloudSubtitleError = ""
-		if enhanceErr != nil {
-			out.CloudSubtitleStatus = "failed"
-			out.CloudSubtitleError = enhanceErr.Error()
-			return
-		}
-		out.CloudSubtitleStatus = result.Status
-	})
-	if persistErr != nil && s.log != nil {
-		s.log.Warn("pipeline cloud subtitle result persistence failed", zap.String("job_id", id), zap.Error(persistErr))
-	}
-	if enhanceErr != nil && s.log != nil {
-		s.log.Warn("pipeline cloud subtitle enhancement failed", zap.String("job_id", id), zap.Error(enhanceErr))
-	}
-}
-
 func (s *PipelineIngestService) runJob(ctx context.Context, id string, task *TaskHandle) error {
 	job, err := s.Get(id)
 	if err != nil {
@@ -471,6 +414,7 @@ func (s *PipelineIngestService) runJob(ctx context.Context, id string, task *Tas
 		resultOut.MediaItems = pipelineIngestMediaResults(mediaRows, matchMode, req.TargetOpenListPaths)
 		if s.subtitle != nil && resultOut.CloudSubtitleStatus == "" {
 			resultOut.CloudSubtitleStatus = "pending"
+			resultOut.CloudSubtitleItems = pendingIngestCloudSubtitles(*resultOut, len(req.TargetMediaIdentities) > 0)
 		}
 	}); err != nil {
 		return err
@@ -695,6 +639,7 @@ func clonePipelineIngestJob(job PipelineIngestJob) PipelineIngestJob {
 		job.Result.Media = &cloned
 	}
 	job.Result.MediaItems = append([]PipelineIngestMediaResult(nil), job.Result.MediaItems...)
+	job.Result.CloudSubtitleItems = append([]CloudSubtitleMaterializeResult(nil), job.Result.CloudSubtitleItems...)
 	job.Result.IgnoredMedia = append([]PipelineIngestIgnoredMedia(nil), job.Result.IgnoredMedia...)
 	job.Result.AppliedMediaIdentities = append([]PipelineIngestMediaIdentity(nil), job.Result.AppliedMediaIdentities...)
 	if job.Result.CloudSubtitles != nil {

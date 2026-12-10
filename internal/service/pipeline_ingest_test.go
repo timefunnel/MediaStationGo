@@ -1325,6 +1325,139 @@ func TestPipelineIngestMaterializesCloudSubtitles(t *testing.T) {
 	}
 }
 
+func TestPipelineIngestCachesSubtitlesForEachConfirmedEpisode(t *testing.T) {
+	const rootPath = "/115/tv"
+	const showPath = rootPath + "/Show"
+	const seasonOne = showPath + "/Season 01"
+	const seasonTwo = showPath + "/Season 02"
+	var listCalls, reads atomic.Int32
+	var secondEpisodeFails atomic.Bool
+	secondEpisodeFails.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/fs/list" {
+			listCalls.Add(1)
+			var request struct {
+				Path    string `json:"path"`
+				Refresh bool   `json:"refresh"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Refresh {
+				http.Error(w, "unexpected directory refresh", http.StatusBadRequest)
+				return
+			}
+			var files []map[string]string
+			switch request.Path {
+			case seasonOne:
+				files = []map[string]string{{"name": "S01E01.mkv"}, {"name": "S01E01.ass"},
+					{"name": "S01E02.mkv"}, {"name": "S01E02.ass"}, {"name": "S01E03.mkv"}}
+			case seasonTwo:
+				files = []map[string]string{{"name": "S02E01.mkv"}, {"name": "S02E01.ass"}}
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"content": files}})
+			return
+		}
+		switch r.URL.Path {
+		case "/dav" + seasonOne + "/S01E01.ass", "/dav" + seasonTwo + "/S02E01.ass":
+			reads.Add(1)
+			_, _ = w.Write([]byte("[Script Info]\nTitle: fixture\n"))
+		case "/dav" + seasonOne + "/S01E02.ass":
+			reads.Add(1)
+			if secondEpisodeFails.Load() {
+				http.Error(w, "subtitle unavailable", http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte("[Script Info]\nTitle: recovered fixture\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	db := newServiceTestDB(t, &model.Library{}, &model.LibraryRoot{}, &model.Media{}, &model.StorageConfig{}, &model.PipelineIngestJobRecord{})
+	repos := repository.New(db)
+	log := zap.NewNop()
+	lib, root := createPipelineMaintenanceRoot(t, db, "tv", rootPath)
+	paths := []string{seasonOne + "/S01E01.mkv", seasonOne + "/S01E02.mkv", seasonOne + "/S01E03.mkv", seasonTwo + "/S02E01.mkv", rootPath + "/Other/Other.mkv"}
+	media := make([]model.Media, 0, len(paths))
+	for _, path := range paths {
+		media = append(media, model.Media{LibraryID: lib.ID, LibraryRootID: root.ID, Title: "Show", Path: "cloud://openlist" + path})
+	}
+	if err := db.Create(&media).Error; err != nil {
+		t.Fatal(err)
+	}
+	storage := NewStorageConfigService(log, repos, NewCryptoService("", log))
+	if _, err := storage.Save(t.Context(), StorageInput{Type: "openlist", Config: map[string]any{"server": server.URL, "token": "token"}}); err != nil {
+		t.Fatal(err)
+	}
+	subtitle := NewSubtitleService(log, repos, storage)
+	subtitle.SetMaterializedCacheDir(t.TempDir())
+	svc := NewPipelineIngestService(log, repos, nil, NewPipelineMaintenanceService(log, repos), nil)
+	svc.SetSubtitleService(subtitle)
+	job, err := svc.Start(t.Context(), PipelineIngestRequest{
+		PipelineMaintenanceTarget: PipelineMaintenanceTarget{Category: "tv", LibraryID: lib.ID, RootID: root.ID, RootOpenListPath: rootPath},
+		TargetOpenListPaths:       []string{showPath}, RequireTargetPath: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job = waitPipelineIngestJob(t, svc, job.ID)
+	job = waitPipelineIngestCloudSubtitle(t, svc, job.ID)
+	if job.Status != PipelineIngestStatusCompleted || job.Result.CloudSubtitleStatus != "failed" || !strings.Contains(job.Result.CloudSubtitleError, "1 of 4") {
+		t.Fatalf("status=%s, subtitle status=%s error=%q", job.Status, job.Result.CloudSubtitleStatus, job.Result.CloudSubtitleError)
+	}
+	if listCalls.Load() != 2 || reads.Load() != 3 || len(job.Result.CloudSubtitleItems) != 4 {
+		t.Fatalf("listings=%d downloads=%d results=%+v", listCalls.Load(), reads.Load(), job.Result.CloudSubtitleItems)
+	}
+	for i, want := range []int{1, 0, 0, 1, 0} {
+		tracks, err := subtitle.Discover(t.Context(), media[i].ID)
+		if err != nil || len(tracks) != want {
+			t.Fatalf("media %d has %d tracks, want %d (%v)", i, len(tracks), want, err)
+		}
+	}
+	initialItems := job.Result.CloudSubtitleItems
+	retry := func(key string) PipelineIngestJob {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			current, err := svc.RetryCloudSubtitleFailures(job.ID, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.Result.CloudSubtitleRetryKey == key {
+				return waitPipelineIngestCloudSubtitle(t, svc, job.ID)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("subtitle retry %q was not queued: %+v", key, current.Result)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	failedAgain := retry("retry-1")
+	if failedAgain.Result.CloudSubtitleStatus != "failed" || listCalls.Load() != 3 || reads.Load() != 4 {
+		t.Fatalf("first retry: status=%s listings=%d downloads=%d", failedAgain.Result.CloudSubtitleStatus, listCalls.Load(), reads.Load())
+	}
+	replayed := retry("retry-1")
+	if replayed.Result.CloudSubtitleStatus != "failed" || reads.Load() != 4 {
+		t.Fatalf("replayed retry downloaded again: status=%s downloads=%d", replayed.Result.CloudSubtitleStatus, reads.Load())
+	}
+	secondEpisodeFails.Store(false)
+	resumed := retry("retry-2")
+	if resumed.Result.CloudSubtitleStatus != "success" || resumed.Result.CloudSubtitleError != "" || listCalls.Load() != 4 || reads.Load() != 5 {
+		t.Fatalf("second retry: status=%s error=%q listings=%d downloads=%d", resumed.Result.CloudSubtitleStatus, resumed.Result.CloudSubtitleError, listCalls.Load(), reads.Load())
+	}
+	for i, item := range resumed.Result.CloudSubtitleItems {
+		if item.MediaID == media[1].ID {
+			if item.Status != "success" || item.Cached != 1 {
+				t.Fatalf("failed episode did not recover: %+v", item)
+			}
+		} else if item != initialItems[i] {
+			t.Fatalf("unrelated result changed during retry: before=%+v after=%+v", initialItems[i], item)
+		}
+	}
+}
+
 func TestPipelineIngestCompletesWhenDeferredCloudSubtitleDownloadFails(t *testing.T) {
 	fixture := newCloudSubtitleOpenListFixture(t, true)
 	db := newServiceTestDB(t, &model.Library{}, &model.LibraryRoot{}, &model.Media{}, &model.StorageConfig{}, &model.PipelineIngestJobRecord{})

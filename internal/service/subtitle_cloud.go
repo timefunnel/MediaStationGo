@@ -14,10 +14,20 @@ import (
 )
 
 func loadCloudSubtitles(ctx context.Context, s *SubtitleService, m model.Media) ([]SubtitleTrack, error) {
-	return loadCloudSubtitlesForMaterialization(ctx, s, m, false)
+	return loadCloudSubtitlesForMaterialization(ctx, s, m, false, nil)
 }
 
-func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleService, m model.Media, force bool) ([]SubtitleTrack, error) {
+type cloudSubtitleDirectory struct {
+	provider string
+	ref      string
+}
+
+type cloudSubtitleDirectoryListing struct {
+	entries []cloud.FileEntry
+	err     error
+}
+
+func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleService, m model.Media, force bool, directories map[cloudSubtitleDirectory]cloudSubtitleDirectoryListing) ([]SubtitleTrack, error) {
 	if s == nil || s.storage == nil {
 		return nil, errors.New("cloud storage service unavailable")
 	}
@@ -30,7 +40,7 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 		return []SubtitleTrack{}, nil
 	}
 	base := strings.TrimSuffix(mediaName, filepath.Ext(mediaName))
-	entries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, dirRef, force)
+	entries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, dirRef, force, directories)
 	if err != nil {
 		return nil, fmt.Errorf("list cloud subtitle directory %q: %w", dirRef, err)
 	}
@@ -40,7 +50,7 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 		if !entry.IsDir || !isSubtitleDirectory(entry.Name) || strings.TrimSpace(entry.ID) == "" {
 			continue
 		}
-		subEntries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, entry.ID, force)
+		subEntries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, entry.ID, force, directories)
 		if err != nil {
 			return tracks, fmt.Errorf("list cloud subtitle subdirectory %q: %w", entry.Name, err)
 		}
@@ -49,11 +59,20 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 	return tracks, nil
 }
 
-func listCloudSubtitleDirectory(ctx context.Context, storage *StorageConfigService, typ, dirRef string, force bool) ([]cloud.FileEntry, error) {
-	if force {
-		return storage.CloudListRefresh(ctx, typ, dirRef)
+func listCloudSubtitleDirectory(ctx context.Context, storage *StorageConfigService, typ, dirRef string, force bool, directories map[cloudSubtitleDirectory]cloudSubtitleDirectoryListing) ([]cloud.FileEntry, error) {
+	key := cloudSubtitleDirectory{provider: typ, ref: dirRef}
+	if listing, ok := directories[key]; ok {
+		return listing.entries, listing.err
 	}
-	return storage.CloudList(ctx, typ, dirRef)
+	list := storage.CloudList
+	if force {
+		list = storage.CloudListRefresh
+	}
+	entries, err := list(ctx, typ, dirRef)
+	if directories != nil {
+		directories[key] = cloudSubtitleDirectoryListing{entries: entries, err: err}
+	}
+	return entries, err
 }
 
 func cloudSubtitleTracks(typ string, entries []cloud.FileEntry, base string, requireBaseMatch bool) []SubtitleTrack {
