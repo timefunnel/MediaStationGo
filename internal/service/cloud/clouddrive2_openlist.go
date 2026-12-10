@@ -302,6 +302,9 @@ func (p *cloudDrive2Provider) openListAPIToken(ctx context.Context) (string, err
 	if token := strings.TrimSpace(p.token); token != "" {
 		return token, nil
 	}
+	if p.openListSessionToken != "" {
+		return p.openListSessionToken, nil
+	}
 	if strings.TrimSpace(p.username) == "" || p.password == "" {
 		return "", nil
 	}
@@ -339,7 +342,7 @@ func (p *cloudDrive2Provider) openListAPIToken(ctx context.Context) (string, err
 	if token == "" {
 		return "", fmt.Errorf("%s: api login returned empty token", p.name)
 	}
-	p.token = token
+	p.openListSessionToken = token
 	return token, nil
 }
 

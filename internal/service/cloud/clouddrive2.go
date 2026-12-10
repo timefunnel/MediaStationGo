@@ -2,7 +2,6 @@ package cloud
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,16 +16,17 @@ import (
 // browse, mount and upload to those disks without carrying every provider's
 // private chunk-upload protocol in this project.
 type cloudDrive2Provider struct {
-	typ      string
-	name     string
-	base     *url.URL
-	username string
-	password string
-	token    string
-	ua       string
-	apiBase  *url.URL
-	client   *http.Client
-	proxy    bool
+	typ                  string
+	name                 string
+	base                 *url.URL
+	username             string
+	password             string
+	token                string
+	ua                   string
+	apiBase              *url.URL
+	openListSessionToken string
+	client               *http.Client
+	proxy                bool
 }
 
 func newCloudDrive2(cfg map[string]any, client *http.Client) *cloudDrive2Provider {
@@ -95,15 +95,7 @@ func (p *cloudDrive2Provider) Resolve(ctx context.Context, fileRef string) (*Dir
 		}
 		return link, nil
 	}
-	headers := map[string]string{
-		"User-Agent": p.ua,
-	}
-	if p.token != "" {
-		headers["Authorization"] = p.token
-	} else if p.username != "" {
-		headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(p.username+":"+p.password))
-	}
-	return &DirectLink{URL: p.urlFor(ref), Headers: headers, Proxy: p.proxy}, nil
+	return &DirectLink{URL: p.urlFor(ref), Headers: p.webDAVHeaders(), Proxy: p.proxy}, nil
 }
 
 func (p *cloudDrive2Provider) validate() error {

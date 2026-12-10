@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -114,6 +115,14 @@ func TestOpenListListUsesAPIUsernamePasswordWithoutWebDAVFallback(t *testing.T) 
 	}
 	if len(entries) != 2 || entries[0].ID != "/Movies" || !entries[0].IsDir || entries[1].ID != "/Movie.mkv" || entries[1].Size != 1024 {
 		t.Fatalf("entries = %#v", entries)
+	}
+	link, err := p.Resolve(t.Context(), "/Movies/Movie.ass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:secret"))
+	if auth := link.Headers["Authorization"]; auth != wantAuth {
+		t.Fatalf("WebDAV Authorization = %q, want %q", auth, wantAuth)
 	}
 }
 

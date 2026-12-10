@@ -35,6 +35,10 @@ func newCloudSubtitleOpenListFixture(t *testing.T, failRead bool) *cloudSubtitle
 		switch r.URL.Path {
 		case "/api/fs/list":
 			fixture.listCalls.Add(1)
+			if r.Header.Get("Authorization") != "token" {
+				http.Error(w, "expected raw OpenList API token", http.StatusUnauthorized)
+				return
+			}
 			var req struct {
 				Path    string `json:"path"`
 				Refresh bool   `json:"refresh"`
@@ -62,17 +66,18 @@ func newCloudSubtitleOpenListFixture(t *testing.T, failRead bool) *cloudSubtitle
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"content": entries, "total": len(entries)}})
-		case "/dav/115/movie/Movie/Movie.zh.srt":
+		case "/dav/115/movie/Movie/Movie.zh.srt", "/dav/115/movie/Movie/Subtitles/commentary.ass":
 			fixture.readCalls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer token" {
+				http.Error(w, "expected OpenList WebDAV bearer token", http.StatusUnauthorized)
+				return
+			}
 			if failRead {
 				http.Error(w, "subtitle unavailable", http.StatusBadGateway)
 				return
 			}
-			_, _ = w.Write([]byte("1\n00:00:01,000 --> 00:00:02,000\nhello\n"))
-		case "/dav/115/movie/Movie/Subtitles/commentary.ass":
-			fixture.readCalls.Add(1)
-			if failRead {
-				http.Error(w, "subtitle unavailable", http.StatusBadGateway)
+			if strings.HasSuffix(r.URL.Path, ".srt") {
+				_, _ = w.Write([]byte("1\n00:00:01,000 --> 00:00:02,000\nhello\n"))
 				return
 			}
 			_, _ = w.Write([]byte("[Script Info]\nTitle: commentary\n"))
@@ -100,7 +105,9 @@ func TestCloudSubtitleMaterializePersistsTracksAndPlaybackStaysLocal(t *testing.
 	}
 	log := zap.NewNop()
 	storage := NewStorageConfigService(log, repos, NewCryptoService("", log))
-	if _, err := storage.Save(t.Context(), StorageInput{Type: "openlist", Config: map[string]any{"server": fixture.server.URL, "token": "token"}}); err != nil {
+	if _, err := storage.Save(t.Context(), StorageInput{Type: "openlist", Config: map[string]any{
+		"server": fixture.server.URL, "token": "token", "username": "alice", "password": "secret",
+	}}); err != nil {
 		t.Fatal(err)
 	}
 

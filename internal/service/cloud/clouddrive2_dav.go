@@ -68,15 +68,7 @@ func (p *cloudDrive2Provider) List(ctx context.Context, dir string) ([]FileEntry
 
 func (p *cloudDrive2Provider) resolveCloudDAVRedirectDirect(ctx context.Context, fileRef string) (*DirectLink, error) {
 	target := p.urlFor(fileRef)
-	headers := map[string]string{
-		"User-Agent": p.ua,
-	}
-	if p.token != "" {
-		headers["Authorization"] = p.token
-	} else if p.username != "" {
-		headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(p.username+":"+p.password))
-	}
-	location, status, err := p.firstHTTPRedirectLocation(ctx, target, headers)
+	location, status, err := p.firstHTTPRedirectLocation(ctx, target, p.webDAVHeaders())
 	if err != nil {
 		return nil, decorateDAVTransportError(p.name, target, err)
 	}
@@ -161,12 +153,20 @@ func resolveHTTPRedirectLocation(baseURL, rawLocation string) (string, error) {
 }
 
 func (p *cloudDrive2Provider) auth(req *http.Request) {
-	req.Header.Set("User-Agent", p.ua)
-	if p.token != "" {
-		req.Header.Set("Authorization", p.token)
-		return
+	for name, value := range p.webDAVHeaders() {
+		req.Header.Set(name, value)
 	}
-	if p.username != "" {
-		req.SetBasicAuth(p.username, p.password)
+}
+
+func (p *cloudDrive2Provider) webDAVHeaders() map[string]string {
+	headers := map[string]string{"User-Agent": p.ua}
+	switch {
+	case p.typ == TypeOpenList && p.token != "" && !strings.HasPrefix(p.token, "Bearer "):
+		headers["Authorization"] = "Bearer " + p.token
+	case p.token != "":
+		headers["Authorization"] = p.token
+	case p.username != "":
+		headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(p.username+":"+p.password))
 	}
+	return headers
 }
