@@ -177,10 +177,8 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 		MediaID:   media.ID,
 		Provider:  provider,
 		MediaPath: media.Path,
-		CachedAt:  time.Now().UTC().Format(time.RFC3339Nano),
 		Tracks:    make([]materializedSubtitleIndexTrack, 0, len(tracks)),
 	}
-	totalBytes := 0
 	for _, track := range tracks {
 		typ, ref, name, ok := parseCloudSubtitlePath(track.Path)
 		if !ok || !strings.EqualFold(typ, provider) {
@@ -190,18 +188,7 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 		if !ok {
 			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("unsupported cloud subtitle format %q", name))
 		}
-		body, err := s.storage.CloudReadText(ctx, typ, ref, maxMaterializedCloudSubtitleBytes)
-		if err != nil {
-			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("cache cloud subtitle %q: %w", name, err))
-		}
-		totalBytes += len(body)
-		if totalBytes > maxMaterializedCloudSubtitleTotal {
-			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("cloud subtitle total size exceeds limit %d", maxMaterializedCloudSubtitleTotal))
-		}
 		filename := materializedCloudSubtitleFilename(track.Path, ext)
-		if err := os.WriteFile(filepath.Join(stageDir, filename), []byte(body), 0o644); err != nil {
-			return failedCloudSubtitleMaterializeResult(result, err)
-		}
 		index.Tracks = append(index.Tracks, materializedSubtitleIndexTrack{
 			Filename:   filename,
 			Name:       firstNonEmpty(strings.TrimSpace(track.Name), filename),
@@ -210,6 +197,35 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 			SourcePath: track.Path,
 		})
 	}
+	// Persist discovered sources before downloading. Failed downloads must not
+	// erase the tracks that standard Emby clients need to request the subtitle.
+	if err := saveMaterializedSubtitleIndex(root, &index); err != nil {
+		return failedCloudSubtitleMaterializeResult(result, err)
+	}
+	totalBytes := 0
+	for _, item := range index.Tracks {
+		typ, ref, name, _ := parseCloudSubtitlePath(item.SourcePath)
+		ext := filepath.Ext(item.Filename)
+		content, err := s.storage.CloudReadText(ctx, typ, ref, maxMaterializedCloudSubtitleBytes)
+		if err != nil {
+			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("cache cloud subtitle %q: %w", name, err))
+		}
+		body, err := decodeSubtitleUTF16([]byte(content), ext)
+		if err != nil {
+			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("decode cloud subtitle %q: %w", name, err))
+		}
+		if len(body) > maxMaterializedCloudSubtitleBytes {
+			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("decoded cloud subtitle %q exceeds size limit", name))
+		}
+		totalBytes += len(body)
+		if totalBytes > maxMaterializedCloudSubtitleTotal {
+			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("cloud subtitle total size exceeds limit %d", maxMaterializedCloudSubtitleTotal))
+		}
+		if err := os.WriteFile(filepath.Join(stageDir, item.Filename), body, 0o644); err != nil {
+			return failedCloudSubtitleMaterializeResult(result, err)
+		}
+	}
+	index.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	indexBody, err := json.MarshalIndent(index, "", "  ")
 	if err != nil {
 		return failedCloudSubtitleMaterializeResult(result, err)
@@ -237,7 +253,7 @@ func (s *SubtitleService) currentMaterializedCloudSubtitles(media model.Media, p
 	if err != nil || age < 0 || age >= materializedCloudSubtitleFreshness {
 		return len(index.Tracks), 0, false
 	}
-	tracks, err := materializedTracksFromIndex(s.materializedCacheDir, media, index, true)
+	tracks, err := materializedTracksFromIndex(s.materializedCacheDir, media, index, true, false)
 	if err != nil || len(tracks) != len(index.Tracks) {
 		return len(index.Tracks), len(tracks), false
 	}
@@ -341,7 +357,7 @@ func discoverMaterializedCloudSubtitles(s *SubtitleService, media model.Media, s
 	if !ok || index.MediaID != media.ID || !strings.EqualFold(index.Provider, provider) || index.MediaPath != media.Path {
 		return []SubtitleTrack{}, nil
 	}
-	return materializedTracksFromIndex(s.materializedCacheDir, media, index, strict)
+	return materializedTracksFromIndex(s.materializedCacheDir, media, index, strict, true)
 }
 
 func readMaterializedSubtitleIndex(root, mediaID string) (*materializedSubtitleIndex, bool, error) {
@@ -363,7 +379,7 @@ func readMaterializedSubtitleIndex(root, mediaID string) (*materializedSubtitleI
 	return &index, true, nil
 }
 
-func materializedTracksFromIndex(root string, media model.Media, index *materializedSubtitleIndex, strict bool) ([]SubtitleTrack, error) {
+func materializedTracksFromIndex(root string, media model.Media, index *materializedSubtitleIndex, strict, includeUncached bool) ([]SubtitleTrack, error) {
 	mediaDir, ok := localSubtitleMediaDir(root, media.ID)
 	if !ok || index == nil {
 		return []SubtitleTrack{}, nil
@@ -378,7 +394,14 @@ func materializedTracksFromIndex(root string, media model.Media, index *material
 			continue
 		}
 		stat, err := os.Stat(filepath.Join(mediaDir, filename))
-		if err != nil || stat.IsDir() || stat.Size() > maxMaterializedCloudSubtitleBytes {
+		if includeUncached && errors.Is(err, os.ErrNotExist) {
+			if _, _, _, valid := indexedCloudSubtitleSource(media, index, item); !valid {
+				if strict {
+					return nil, errors.New("uncached subtitle source is invalid")
+				}
+				continue
+			}
+		} else if err != nil || stat.IsDir() || stat.Size() > maxMaterializedCloudSubtitleBytes {
 			if strict {
 				if err != nil {
 					return nil, fmt.Errorf("stat materialized subtitle %q: %w", filename, err)
@@ -426,11 +449,136 @@ func parseMaterializedSubtitlePath(raw string) (mediaID, filename string, ok boo
 	return parseSubtitleURI(raw, materializedSubtitleScheme)
 }
 
-func serveMaterializedCloudSubtitle(s *SubtitleService, mediaID, localMediaID, filename, format string, w io.Writer) error {
+func serveMaterializedCloudSubtitle(ctx context.Context, s *SubtitleService, media model.Media, localMediaID, filename, format string, w io.Writer) error {
 	if s == nil {
 		return errors.New("subtitle service unavailable")
 	}
-	return serveCachedSubtitleFromRoot(s.materializedCacheDir, mediaID, localMediaID, filename, format, w)
+	serveLocal := func() error {
+		return serveCachedSubtitleFromRoot(s.materializedCacheDir, media.ID, localMediaID, filename, format, w)
+	}
+	if err := serveLocal(); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.materializeMu.Lock()
+	defer s.materializeMu.Unlock()
+	if err := serveLocal(); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	index, exists, err := readMaterializedSubtitleIndex(s.materializedCacheDir, media.ID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return os.ErrNotExist
+	}
+	for _, item := range index.Tracks {
+		if item.Filename != filename {
+			continue
+		}
+		typ, ref, name, valid := indexedCloudSubtitleSource(media, index, item)
+		if !valid {
+			return errors.New("uncached subtitle source is invalid")
+		}
+		if s.storage == nil {
+			return errors.New("cloud storage service unavailable")
+		}
+		content, err := s.storage.CloudReadText(ctx, typ, ref, maxMaterializedCloudSubtitleBytes)
+		if err != nil {
+			return fmt.Errorf("read uncached cloud subtitle %q: %w", name, err)
+		}
+		body, err := decodeSubtitleUTF16([]byte(content), filepath.Ext(filename))
+		if err != nil {
+			return err
+		}
+		if len(body) > maxMaterializedCloudSubtitleBytes {
+			return errors.New("decoded cloud subtitle exceeds size limit")
+		}
+		mediaDir, _ := localSubtitleMediaDir(s.materializedCacheDir, media.ID)
+		totalBytes := int64(len(body))
+		for _, other := range index.Tracks {
+			if other.Filename == filename {
+				continue
+			}
+			if !safeLocalSubtitleFilename(other.Filename) {
+				return errors.New("materialized subtitle index contains an invalid filename")
+			}
+			stat, err := os.Stat(filepath.Join(mediaDir, other.Filename))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if stat.IsDir() || stat.Size() > maxMaterializedCloudSubtitleBytes {
+				return errors.New("materialized subtitle file is invalid")
+			}
+			totalBytes += stat.Size()
+		}
+		if totalBytes > maxMaterializedCloudSubtitleTotal {
+			return errors.New("cloud subtitle total size exceeds limit")
+		}
+		if err := writeMaterializedSubtitleFile(filepath.Join(mediaDir, filename), body); err != nil {
+			return err
+		}
+		cached, err := materializedTracksFromIndex(s.materializedCacheDir, media, index, true, false)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil && len(cached) == len(index.Tracks) {
+			index.CachedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			if err := saveMaterializedSubtitleIndex(s.materializedCacheDir, index); err != nil {
+				return err
+			}
+		}
+		return writeSubtitleBody(w, body, filepath.Ext(filename), format)
+	}
+	return os.ErrNotExist
+}
+
+func indexedCloudSubtitleSource(media model.Media, index *materializedSubtitleIndex, item materializedSubtitleIndexTrack) (typ, ref, name string, valid bool) {
+	provider, _, cloudMedia := cloudSubtitleMediaRef(media)
+	if !cloudMedia || index.MediaID != media.ID || index.MediaPath != media.Path || !strings.EqualFold(index.Provider, provider) {
+		return "", "", "", false
+	}
+	typ, ref, name, valid = parseCloudSubtitlePath(item.SourcePath)
+	ext, supported := normalizeSubtitleExtension(cloudSubtitleSourceExtension(name, ref))
+	valid = valid && supported && strings.EqualFold(typ, provider) &&
+		item.Filename == materializedCloudSubtitleFilename(item.SourcePath, ext)
+	return
+}
+
+func saveMaterializedSubtitleIndex(root string, index *materializedSubtitleIndex) error {
+	dir, ok := localSubtitleMediaDir(root, index.MediaID)
+	if !ok {
+		return errors.New("materialized subtitle cache path invalid")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	body, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeMaterializedSubtitleFile(filepath.Join(dir, "tracks.json"), append(body, '\n'))
+}
+
+func writeMaterializedSubtitleFile(path string, body []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".subtitle-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := file.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err := file.Write(body); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func (s *SubtitleService) BackfillCloudSubtitles(ctx context.Context, libraryID string, progress func(CloudSubtitleBackfillResult)) (CloudSubtitleBackfillResult, error) {

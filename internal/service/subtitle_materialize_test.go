@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/ShukeBta/MediaStationGo/internal/model"
 	"github.com/ShukeBta/MediaStationGo/internal/repository"
@@ -26,6 +28,19 @@ type cloudSubtitleOpenListFixture struct {
 	readCalls    atomic.Int32
 	refreshMu    sync.Mutex
 	refreshFlags []bool
+}
+
+const utf16ASSFixture = "[Script Info]\nTitle: 中文字幕\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好 🎬\n"
+
+func encodeUTF16SubtitleFixture(value string, order binary.ByteOrder) []byte {
+	body := make([]byte, 2)
+	order.PutUint16(body, 0xfeff)
+	for _, unit := range utf16.Encode([]rune(value)) {
+		encoded := make([]byte, 2)
+		order.PutUint16(encoded, unit)
+		body = append(body, encoded...)
+	}
+	return body
 }
 
 func newCloudSubtitleOpenListFixture(t *testing.T, failRead bool) *cloudSubtitleOpenListFixture {
@@ -80,7 +95,7 @@ func newCloudSubtitleOpenListFixture(t *testing.T, failRead bool) *cloudSubtitle
 				_, _ = w.Write([]byte("1\n00:00:01,000 --> 00:00:02,000\nhello\n"))
 				return
 			}
-			_, _ = w.Write([]byte("[Script Info]\nTitle: commentary\n"))
+			_, _ = w.Write(encodeUTF16SubtitleFixture(utf16ASSFixture, binary.LittleEndian))
 		default:
 			http.NotFound(w, r)
 		}
@@ -162,16 +177,19 @@ func TestCloudSubtitleMaterializePersistsTracksAndPlaybackStaysLocal(t *testing.
 		t.Fatalf("tracks=%#v list=%d read=%d", tracks, fixture.listCalls.Load(), fixture.readCalls.Load())
 	}
 	cloudTracks := 0
-	var srtTrack SubtitleTrack
+	var srtTrack, assTrack SubtitleTrack
 	for _, track := range tracks {
 		if track.Source == materializedSubtitleSource {
 			cloudTracks++
 			if track.Codec == "srt" {
 				srtTrack = track
 			}
+			if track.Codec == "ass" {
+				assTrack = track
+			}
 		}
 	}
-	if cloudTracks != 2 || srtTrack.Path == "" {
+	if cloudTracks != 2 || srtTrack.Path == "" || assTrack.Path == "" {
 		t.Fatalf("materialized tracks=%#v", tracks)
 	}
 	var body bytes.Buffer
@@ -180,6 +198,41 @@ func TestCloudSubtitleMaterializePersistsTracksAndPlaybackStaysLocal(t *testing.
 	}
 	if body.String() != "1\n00:00:01,000 --> 00:00:02,000\nhello" {
 		t.Fatalf("cached subtitle body=%q", body.String())
+	}
+	_, filename, ok := parseMaterializedSubtitlePath(assTrack.Path)
+	if !ok {
+		t.Fatalf("invalid ASS cache path %q", assTrack.Path)
+	}
+	cacheFile := filepath.Join(cacheDir, media.ID, filename)
+	cached, err := os.ReadFile(cacheFile)
+	if err != nil || string(cached) != utf16ASSFixture {
+		t.Fatalf("cached ASS = %q, err = %v", cached, err)
+	}
+	if err := os.WriteFile(cacheFile, encodeUTF16SubtitleFixture(utf16ASSFixture, binary.LittleEndian), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body.Reset()
+	if err := svc.ServeAs(t.Context(), media.ID, assTrack.Path, ".ass", &body); err != nil || body.String() != utf16ASSFixture {
+		t.Fatalf("legacy cached ASS = %q, err = %v", body.String(), err)
+	}
+	body.Reset()
+	if err := svc.Serve(t.Context(), media.ID, assTrack.Path, &body); err != nil || !strings.Contains(body.String(), "你好 🎬") {
+		t.Fatalf("legacy cached WebVTT = %q, err = %v", body.String(), err)
+	}
+	if fixture.listCalls.Load() != 4 || fixture.readCalls.Load() != 4 {
+		t.Fatal("legacy subtitle served by calling cloud storage")
+	}
+}
+
+func TestDecodeSubtitleUTF16HandlesBigEndianAndRejectsInvalidText(t *testing.T) {
+	body, err := decodeSubtitleUTF16(encodeUTF16SubtitleFixture(utf16ASSFixture, binary.BigEndian), ".ass")
+	if err != nil || string(body) != utf16ASSFixture {
+		t.Fatalf("big endian ASS = %q, err = %v", body, err)
+	}
+	for _, invalid := range [][]byte{{0xff, 0xfe, 0xff}, {0xff, 0xfe, 0x00, 0xd8}, {0xff, 0xfe, 0x00, 0xdc, 0x00, 0xd8}} {
+		if _, err := decodeSubtitleUTF16(invalid, ".ass"); err == nil {
+			t.Fatalf("malformed UTF-16 subtitle accepted: %x", invalid)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -155,8 +158,8 @@ func (s *SubtitleService) discover(ctx context.Context, mediaID string, strict b
 	if err != nil {
 		return nil, err
 	}
-	// Cloud media discovery is strictly local. Remote listing and downloads only
-	// run during ingest, explicit refresh, or an administrator backfill task.
+	// Cloud track discovery only reads the local index. A known track with a
+	// missing cached file is downloaded when its subtitle stream is requested.
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Path)), "cloud://") {
 		materializedTracks, materializedErr := discoverMaterializedCloudSubtitles(s, *m, strict)
 		if materializedErr != nil {
@@ -251,9 +254,8 @@ func (s *SubtitleService) Serve(ctx context.Context, mediaID, sub string, w io.W
 	return s.ServeAs(ctx, mediaID, sub, ".vtt", w)
 }
 
-// ServeAs writes the subtitle in the requested Emby-compatible format. Native
-// .srt/.ass/.ssa/.sup requests are served without conversion; .vtt requests
-// convert supported text subtitle formats to WebVTT.
+// ServeAs writes the requested Emby-compatible format. Native text requests
+// retain the subtitle format, while .vtt requests convert text to WebVTT.
 func (s *SubtitleService) ServeAs(ctx context.Context, mediaID, sub, format string, w io.Writer) error {
 	m, err := s.repo.Media.FindByID(ctx, mediaID)
 	if err != nil || m == nil {
@@ -263,7 +265,7 @@ func (s *SubtitleService) ServeAs(ctx context.Context, mediaID, sub, format stri
 		return serveLocalCachedSubtitle(s, mediaID, localMediaID, filename, format, w)
 	}
 	if localMediaID, filename, ok := parseMaterializedSubtitlePath(sub); ok {
-		return serveMaterializedCloudSubtitle(s, mediaID, localMediaID, filename, format, w)
+		return serveMaterializedCloudSubtitle(ctx, s, *m, localMediaID, filename, format, w)
 	}
 	if typ, ref, name, ok := parseCloudSubtitlePath(sub); ok {
 		return serveCloudSubtitle(ctx, s, *m, typ, ref, name, format, w)
@@ -299,6 +301,10 @@ func writeSubtitleBody(w io.Writer, body []byte, sourceExt, targetExt string) er
 	if !targetOK {
 		return errors.New("unsupported subtitle target format")
 	}
+	body, err := decodeSubtitleUTF16(body, sourceExt)
+	if err != nil {
+		return err
+	}
 	if targetExt != ".vtt" {
 		if targetExt != sourceExt {
 			return errors.New("subtitle target format does not match source")
@@ -319,4 +325,41 @@ func writeSubtitleBody(w io.Writer, body []byte, sourceExt, targetExt string) er
 	default:
 		return errors.New("unsupported subtitle format")
 	}
+}
+
+func decodeSubtitleUTF16(body []byte, ext string) ([]byte, error) {
+	if ext == ".sup" || len(body) < 2 {
+		return body, nil
+	}
+	var byteOrder binary.ByteOrder
+	switch binary.BigEndian.Uint16(body) {
+	case 0xfffe:
+		byteOrder = binary.LittleEndian
+	case 0xfeff:
+		byteOrder = binary.BigEndian
+	default:
+		return body, nil
+	}
+
+	body = body[2:]
+	if len(body)%2 != 0 {
+		return nil, errors.New("invalid UTF-16 subtitle: incomplete code unit")
+	}
+	decoded := make([]byte, 0, len(body))
+	for len(body) > 0 {
+		character := rune(byteOrder.Uint16(body))
+		body = body[2:]
+		if utf16.IsSurrogate(character) {
+			if len(body) < 2 {
+				return nil, errors.New("invalid UTF-16 subtitle: incomplete surrogate pair")
+			}
+			character = utf16.DecodeRune(character, rune(byteOrder.Uint16(body)))
+			if character == utf8.RuneError {
+				return nil, errors.New("invalid UTF-16 subtitle: invalid surrogate pair")
+			}
+			body = body[2:]
+		}
+		decoded = utf8.AppendRune(decoded, character)
+	}
+	return decoded, nil
 }

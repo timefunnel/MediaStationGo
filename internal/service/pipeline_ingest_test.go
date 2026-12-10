@@ -1410,7 +1410,8 @@ func TestPipelineIngestCachesSubtitlesForEachConfirmedEpisode(t *testing.T) {
 	if listCalls.Load() != 2 || reads.Load() != 3 || len(job.Result.CloudSubtitleItems) != 4 {
 		t.Fatalf("listings=%d downloads=%d results=%+v", listCalls.Load(), reads.Load(), job.Result.CloudSubtitleItems)
 	}
-	for i, want := range []int{1, 0, 0, 1, 0} {
+	// Failed downloads still expose their known subtitle source for playback.
+	for i, want := range []int{1, 1, 0, 1, 0} {
 		tracks, err := subtitle.Discover(t.Context(), media[i].ID)
 		if err != nil || len(tracks) != want {
 			t.Fatalf("media %d has %d tracks, want %d (%v)", i, len(tracks), want, err)

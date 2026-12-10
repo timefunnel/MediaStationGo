@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -423,6 +426,158 @@ func TestEmbyPlaybackInfoSubtitleDeliveryURLServesNativeSRT(t *testing.T) {
 	}
 	if body := w.Body.String(); strings.Contains(body, "WEBVTT") || !strings.Contains(body, "00:00:01,000 --> 00:00:02,000") {
 		t.Fatalf("unexpected subtitle body: %q", body)
+	}
+}
+
+func TestEmbyUncachedCloudSubtitleDownloadsOnlyOnStreamRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var lists, reads atomic.Int32
+	var available atomic.Bool
+	const subtitleText = "1\n00:00:01,000 --> 00:00:02,000\n中文字幕 🎬\n"
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/fs/list":
+			lists.Add(1)
+			var request struct {
+				Path string `json:"path"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			entries := []map[string]any{}
+			if request.Path == "/Synthetic/Movie" {
+				entries = append(entries, map[string]any{"name": "Movie.zh.srt", "is_dir": false, "size": 128})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"content": entries, "total": len(entries)}})
+		case "/dav/Synthetic/Movie/Movie.zh.srt":
+			reads.Add(1)
+			if !available.Load() {
+				http.Error(w, "synthetic subtitle read failure", http.StatusBadGateway)
+				return
+			}
+			body := []byte{0xff, 0xfe}
+			for _, unit := range utf16.Encode([]rune(subtitleText)) {
+				body = binary.LittleEndian.AppendUint16(body, unit)
+			}
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cloud.Close()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(model.AllModels()...); err != nil {
+		t.Fatal(err)
+	}
+	repos := repository.New(db)
+	if err := repos.User.Create(t.Context(), &model.User{Base: model.Base{ID: "user-1"}, Username: "tester", PasswordHash: "x", Role: "admin", Tier: "plus", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	library := model.Library{Name: "Synthetic", Path: "cloud://openlist/Synthetic", Type: "movie", Enabled: true}
+	if err := repos.Library.Create(t.Context(), &library); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ id, name string }{{"known-cloud-sub", "Movie"}, {"known-empty", "Empty"}, {"unindexed", "Unindexed"}} {
+		if err := db.Create(&model.Media{Base: model.Base{ID: item.id}, LibraryID: library.ID, Title: item.name, Path: "cloud://openlist/Synthetic/" + item.name + "/" + item.name + ".mkv", Container: "mkv", VideoCodec: "h264", AudioCodec: "aac"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := zap.NewNop()
+	storage := service.NewStorageConfigService(log, repos, service.NewCryptoService("", log))
+	if _, err := storage.Save(t.Context(), service.StorageInput{Type: "openlist", Config: map[string]any{"server": cloud.URL, "token": "synthetic-token"}}); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := t.TempDir()
+	subtitle := service.NewSubtitleService(log, repos, storage)
+	subtitle.SetMaterializedCacheDir(cacheDir)
+	failed, err := subtitle.EnsureCloudSubtitles(t.Context(), "known-cloud-sub")
+	if err == nil || failed.Status != "failed" || failed.Discovered != 1 || failed.Cached != 0 {
+		t.Fatalf("download failure must remain visible: result=%#v err=%v", failed, err)
+	}
+	if _, err := subtitle.EnsureCloudSubtitles(t.Context(), "known-empty"); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh service must retain the failed download's discovered track.
+	subtitle = service.NewSubtitleService(log, repos, storage)
+	subtitle.SetMaterializedCacheDir(cacheDir)
+	emby := service.NewEmbyService(&config.Config{}, log, repos)
+	emby.SetSubtitleService(subtitle)
+	const secret = "test-secret"
+	router := gin.New()
+	registerEmbyRoutes(router, secret, &service.Container{Repo: repos, Log: log, Emby: emby, Subtitle: subtitle})
+	token := signedTestToken(t, secret)
+	request := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Emby-Token", token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+	var deliveryURL string
+	for _, id := range []string{"known-cloud-sub", "known-empty", "unindexed"} {
+		response := request("/emby/Items/" + id + "/PlaybackInfo")
+		if response.Code != http.StatusOK {
+			t.Fatalf("PlaybackInfo %s: %d %s", id, response.Code, response.Body.String())
+		}
+		var info map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		subtitleCount := 0
+		for _, raw := range info["MediaSources"].([]any)[0].(map[string]any)["MediaStreams"].([]any) {
+			stream := raw.(map[string]any)
+			if stream["Type"] == "Subtitle" {
+				subtitleCount++
+				deliveryURL, _ = stream["DeliveryUrl"].(string)
+			}
+		}
+		want := 0
+		if id == "known-cloud-sub" {
+			want = 1
+		}
+		if subtitleCount != want || lists.Load() != 2 || reads.Load() != 1 {
+			t.Fatalf("PlaybackInfo %s queried upstream or invented tracks: subtitles=%d list=%d read=%d", id, subtitleCount, lists.Load(), reads.Load())
+		}
+	}
+	if deliveryURL == "" || !strings.Contains(deliveryURL, "/Subtitles/") || strings.Contains(deliveryURL, "mp_track=") {
+		t.Fatalf("missing standard Emby delivery URL: %q", deliveryURL)
+	}
+	response := request(deliveryURL)
+	if response.Code != http.StatusBadGateway || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("subtitle upstream failure was hidden: status=%d headers=%v", response.Code, response.Header())
+	}
+	available.Store(true)
+	response = request(deliveryURL)
+	if response.Code != http.StatusOK || response.Body.String() != subtitleText {
+		t.Fatalf("uncached UTF-16 subtitle: %d %q", response.Code, response.Body.String())
+	}
+	files, err := filepath.Glob(filepath.Join(cacheDir, "known-cloud-sub", "*.srt"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("cached subtitle files=%v err=%v", files, err)
+	}
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
+	}
+	response = request(deliveryURL)
+	if response.Code != http.StatusOK || response.Body.String() != subtitleText {
+		t.Fatalf("lost cached file must remain accessible through the same track: %d %q", response.Code, response.Body.String())
+	}
+	cloud.Close()
+	response = request(deliveryURL)
+	if response.Code != http.StatusOK || response.Body.String() != subtitleText || lists.Load() != 2 || reads.Load() != 4 {
+		t.Fatalf("cached subtitle did not stay local: status=%d list=%d read=%d body=%q", response.Code, lists.Load(), reads.Load(), response.Body.String())
+	}
+	response = request(strings.Replace(deliveryURL, "Stream.srt", "Stream.vtt", 1))
+	if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), "WEBVTT") || !strings.Contains(response.Body.String(), "中文字幕 🎬") {
+		t.Fatalf("standard WebVTT subtitle: %d %q", response.Code, response.Body.String())
+	}
+	current, err := subtitle.EnsureCloudSubtitles(t.Context(), "known-cloud-sub")
+	if err != nil || current.Reason != "cache_current" {
+		t.Fatalf("retry should reuse subtitle downloaded during playback: %#v err=%v", current, err)
 	}
 }
 

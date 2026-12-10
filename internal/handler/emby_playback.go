@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -690,7 +691,15 @@ func serveEmbySubtitleTrack(svc *service.Container, c *gin.Context, mediaID stri
 		return
 	}
 	if err := svc.Subtitle.ServeAs(c.Request.Context(), mediaID, tracks[trackIndex].Path, format, c.Writer); err != nil {
-		c.Status(http.StatusNotFound)
+		if svc.Log != nil {
+			svc.Log.Warn("emby subtitle delivery failed", zap.String("media_id", mediaID), zap.Int("track_index", trackIndex), zap.Error(err))
+		}
+		c.Header("Cache-Control", "no-store")
+		status := http.StatusBadGateway
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		c.Status(status)
 	}
 }
 
