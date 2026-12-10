@@ -154,11 +154,12 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 	if err != nil {
 		return failedCloudSubtitleMaterializeResult(result, err)
 	}
-	tracks = uniqueCloudSubtitleTracks(tracks)
 	result.Discovered = len(tracks)
-	if len(tracks) > maxMaterializedCloudSubtitleTracks {
-		return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("cloud subtitle count %d exceeds limit %d", len(tracks), maxMaterializedCloudSubtitleTracks))
+	index, err := cloudSubtitleIndexFromTracks(*media, tracks)
+	if err != nil {
+		return failedCloudSubtitleMaterializeResult(result, err)
 	}
+	result.Discovered = len(index.Tracks)
 
 	root, err := filepath.Abs(s.materializedCacheDir)
 	if err != nil {
@@ -173,30 +174,6 @@ func (s *SubtitleService) materializeCloudSubtitles(ctx context.Context, mediaID
 	}
 	defer os.RemoveAll(stageDir)
 
-	index := materializedSubtitleIndex{
-		MediaID:   media.ID,
-		Provider:  provider,
-		MediaPath: media.Path,
-		Tracks:    make([]materializedSubtitleIndexTrack, 0, len(tracks)),
-	}
-	for _, track := range tracks {
-		typ, ref, name, ok := parseCloudSubtitlePath(track.Path)
-		if !ok || !strings.EqualFold(typ, provider) {
-			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("invalid cloud subtitle path %q", track.Path))
-		}
-		ext, ok := normalizeSubtitleExtension(filepath.Ext(firstNonEmpty(name, ref)))
-		if !ok {
-			return failedCloudSubtitleMaterializeResult(result, fmt.Errorf("unsupported cloud subtitle format %q", name))
-		}
-		filename := materializedCloudSubtitleFilename(track.Path, ext)
-		index.Tracks = append(index.Tracks, materializedSubtitleIndexTrack{
-			Filename:   filename,
-			Name:       firstNonEmpty(strings.TrimSpace(track.Name), filename),
-			Lang:       track.Lang,
-			Label:      track.Label,
-			SourcePath: track.Path,
-		})
-	}
 	// Persist discovered sources before downloading. Failed downloads must not
 	// erase the tracks that standard Emby clients need to request the subtitle.
 	if err := saveMaterializedSubtitleIndex(root, &index); err != nil {

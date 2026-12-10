@@ -31,6 +31,12 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 	if s == nil || s.storage == nil {
 		return nil, errors.New("cloud storage service unavailable")
 	}
+	return loadCloudSubtitleTracks(ctx, m, func(ctx context.Context, typ, ref string) ([]cloud.FileEntry, error) {
+		return listCloudSubtitleDirectory(ctx, s.storage, typ, ref, force, directories)
+	})
+}
+
+func loadCloudSubtitleTracks(ctx context.Context, m model.Media, list func(context.Context, string, string) ([]cloud.FileEntry, error)) ([]SubtitleTrack, error) {
 	typ, mediaRef, ok := cloudSubtitleMediaRef(m)
 	if !ok {
 		return []SubtitleTrack{}, nil
@@ -40,7 +46,7 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 		return []SubtitleTrack{}, nil
 	}
 	base := strings.TrimSuffix(mediaName, filepath.Ext(mediaName))
-	entries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, dirRef, force, directories)
+	entries, err := list(ctx, typ, dirRef)
 	if err != nil {
 		return nil, fmt.Errorf("list cloud subtitle directory %q: %w", dirRef, err)
 	}
@@ -50,7 +56,7 @@ func loadCloudSubtitlesForMaterialization(ctx context.Context, s *SubtitleServic
 		if !entry.IsDir || !isSubtitleDirectory(entry.Name) || strings.TrimSpace(entry.ID) == "" {
 			continue
 		}
-		subEntries, err := listCloudSubtitleDirectory(ctx, s.storage, typ, entry.ID, force, directories)
+		subEntries, err := list(ctx, typ, entry.ID)
 		if err != nil {
 			return tracks, fmt.Errorf("list cloud subtitle subdirectory %q: %w", entry.Name, err)
 		}
